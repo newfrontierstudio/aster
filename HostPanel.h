@@ -29,6 +29,17 @@ public:
  bool undo(){if(steps.empty())return false;auto f=std::move(steps.back());steps.pop_back();f();return true;}
  size_t size()const{return steps.size();}void clear(){steps.clear();}
 };
+class ChainToggle final:public juce::Component,public juce::SettableTooltipClient{
+public:
+ bool collapsed=false;std::function<void()> onToggle;
+ void paint(juce::Graphics&g)override{
+  g.setColour(juce::Colour(0xffadbcc8));juce::Path p;float cx=getWidth()/2.0f,cy=getHeight()/2.0f;
+  if(collapsed){p.startNewSubPath(cx-2.0f,cy-4.0f);p.lineTo(cx+2.5f,cy);p.lineTo(cx-2.0f,cy+4.0f);}
+  else{p.startNewSubPath(cx-4.0f,cy-2.0f);p.lineTo(cx,cy+2.5f);p.lineTo(cx+4.0f,cy-2.0f);}
+  g.strokePath(p,juce::PathStrokeType(1.4f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+ }
+ void mouseUp(const juce::MouseEvent&e)override{if(e.mouseWasClicked()&&onToggle)onToggle();}
+};
 class Panel final:public juce::Component,public juce::DragAndDropContainer,private juce::Timer{
 public:
  Engine&engine;HostFont font;EditHistory history;
@@ -36,7 +47,7 @@ public:
  juce::TextButton chooseApp[Engine::maxSources],removeInput[Engine::maxSources],addInput{"Add input"};juce::Viewport inputViewport;juce::Component inputRack;
  juce::TextButton start{"Start"},stop{"Stop"},save{"Save"},addVst{"Add plugin"},meterSwitch;juce::ComboBox outputDevice;juce::StringArray outputDeviceNames;
  juce::Label sourceNames[Engine::maxSources],status,instances[Engine::maxSources],chainSummary;
- PeakMeter inputMeters[Engine::maxSources],outputMeter;juce::Viewport viewport;juce::Component rack;juce::Label empty;
+ PeakMeter inputMeters[Engine::maxSources],outputMeter;juce::Viewport viewport;juce::Component rack;juce::Label empty;ChainToggle chainToggle;bool chainCollapsed=false;int expandedHeight=0;
  struct NameLabel final:juce::Label,juce::DragAndDropTarget{
   int index=0;Panel*owner=nullptr;bool hover=false;
   void mouseDrag(const juce::MouseEvent&e)override{
@@ -52,6 +63,20 @@ public:
  struct Row{NameLabel name;PeakMeter meter;juce::TextButton open{"Edit"},up{juce::String::charToString(0x2191)},down{juce::String::charToString(0x2193)},remove{"Delete"};juce::ToggleButton active{"On"};};
  std::vector<std::unique_ptr<Row>>rows;std::vector<std::unique_ptr<PluginWindow>>windows;
  std::function<void()>onSave;
+ struct TrimResetListener final:juce::MouseListener{
+  Panel&panel;explicit TrimResetListener(Panel&p):panel(p){}
+  void mouseDoubleClick(const juce::MouseEvent&e)override{panel.resetTrimFromDoubleClick(e);}
+ };
+ TrimResetListener trimReset{*this};
+ void resetTrimFromDoubleClick(const juce::MouseEvent&e){
+  juce::Slider*slider=nullptr;
+  for(auto*c=e.originalComponent;c!=nullptr;c=c->getParentComponent())if(auto*s=dynamic_cast<juce::Slider*>(c)){slider=s;break;}
+  if(slider==nullptr)return;
+  bool isTrim=false;for(auto&t:trims)if(&t==slider){isTrim=true;break;}
+  if(!isTrim)return;
+  if(auto*label=dynamic_cast<juce::Label*>(e.originalComponent))label->hideEditor(true);
+  slider->setValue(0.0,juce::sendNotificationSync);
+ }
  Panel(Engine&e):engine(e){
   setLookAndFeel(&font);setSize(740,583);setWantsKeyboardFocus(true);
   for(int i=0;i<Engine::maxSources;++i){
@@ -60,11 +85,11 @@ public:
    sourceNames[i].setComponentID("source-name");sourceNames[i].setJustificationType(juce::Justification::centredRight);sourceNames[i].setText(engine.sourceNames[i],juce::dontSendNotification);sourceNames[i].setEditable(false,true,false);sourceNames[i].setTooltip("Double-click to rename. The captured application does not change.");
    sourceNames[i].onTextChange=[this,i]{renameSource(i,sourceNames[i].getText());};
    trims[i].setRange(Engine::silenceDb,12,0.1);trims[i].setSliderStyle(juce::Slider::LinearHorizontal);trims[i].setTextBoxStyle(juce::Slider::TextBoxRight,false,72,18);trims[i].setTextValueSuffix(" dB");trims[i].setValue(engine.trims[i].load(),juce::dontSendNotification);trims[i].setTitle("Input "+juce::String(i+1)+" trim");
-   bindSlider(trims[i],engine.trims[i]);
+   bindSlider(trims[i],engine.trims[i]);trims[i].setTooltip("Double-click the value to reset the trim to 0.0 dB.");trims[i].addMouseListener(&trimReset,true);
    mute[i].setButtonText("Mute");mute[i].setToggleState(engine.sourceMute[i],juce::dontSendNotification);
    mute[i].onClick=[this,i]{bool old=engine.sourceMute[i];history.push([this,i,old]{engine.sourceMute[i]=old;mute[i].setToggleState(old,juce::dontSendNotification);});engine.sourceMute[i]=mute[i].getToggleState();};
   }
-  for(auto*c:std::initializer_list<juce::Component*>{&master,&outputMute,&start,&stop,&save,&status,&outputDevice,&addVst,&meterSwitch,&outputMeter,&viewport,&chainSummary,&inputViewport,&addInput})addAndMakeVisible(c);
+  for(auto*c:std::initializer_list<juce::Component*>{&master,&outputMute,&start,&stop,&save,&status,&outputDevice,&addVst,&meterSwitch,&outputMeter,&viewport,&chainSummary,&inputViewport,&addInput,&chainToggle})addAndMakeVisible(c);
   outputDevice.setTooltip("Audio output device. Windows default is used unless you choose another device.");refreshOutputChoices();outputDevice.onChange=[this]{auto id=outputDevice.getSelectedId();auto selected=id<=1||id-2>=outputDeviceNames.size()?juce::String():outputDeviceNames[id-2];if(!engine.selectOutputDevice(selected)){juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,"Audio output",engine.error);refreshOutputChoices();return;}if(onSave)onSave();};
   inputViewport.setViewedComponent(&inputRack,false);inputViewport.setScrollBarsShown(true,false);addInput.onClick=[this]{int i=engine.addSource();if(i<0){juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,"Add input",engine.error);return;}history.clear();sourceNames[i].setText(engine.sourceNames[i],juce::dontSendNotification);trims[i].setValue(0,juce::dontSendNotification);mute[i].setToggleState(false,juce::dontSendNotification);resized();inputViewport.setViewPosition(0,100000);chooseSource(i);};
   outputMeter.setOutput();outputMeter.setTooltip("Post-output-trim sample peaks before the safety clamp. One-second hold, then decay.");
@@ -74,9 +99,9 @@ public:
   outputMute.onClick=[this]{bool old=engine.outputMuted;history.push([this,old]{engine.outputMuted=old;outputMute.setToggleState(old,juce::dontSendNotification);});engine.outputMuted=outputMute.getToggleState();};
   start.onClick=[this]{history.push([this]{engine.stop();});engine.start(true);};stop.onClick=[this]{bool wasRunning=engine.running,wasMuted=engine.outputMuted;history.push([this,wasRunning,wasMuted]{if(wasRunning)engine.start(!wasMuted);});engine.stop();};
   save.onClick=[this]{commitEditors();if(onSave)onSave();};save.addShortcut(juce::KeyPress('s',juce::ModifierKeys::ctrlModifier,0));
-  addVst.onClick=[this]{chooseVst();};meterSwitch.onClick=[this]{changeMeterMode((engine.meterMode.load()+1)%3);};updateMeterSwitch();rebuild();startTimerHz(30);
+  chainToggle.setTooltip("Collapse the effect chain.");chainToggle.onToggle=[this]{toggleChain();};addVst.onClick=[this]{chooseVst();};meterSwitch.onClick=[this]{changeMeterMode((engine.meterMode.load()+1)%3);};updateMeterSwitch();for(int i=0;i<Engine::maxSources;++i){rowMini[i]=false;silentSince[i]=0;}rebuild();startTimerHz(30);
  }
- ~Panel()override{stopTimer();commitEditors();windows.clear();history.clear();viewport.setViewedComponent(nullptr,false);inputViewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
+ ~Panel()override{for(auto&t:trims)t.removeMouseListener(&trimReset);stopTimer();commitEditors();windows.clear();history.clear();viewport.setViewedComponent(nullptr,false);inputViewport.setViewedComponent(nullptr,false);setLookAndFeel(nullptr);}
  bool keyPressed(const juce::KeyPress&key)override{if(key.getModifiers().isCtrlDown()&&!key.getModifiers().isShiftDown()&&(key.getKeyCode()=='Z'||key.getKeyCode()=='z')){commitEditors();bool ok=history.undo();if(ok){updateMeterSwitch();scheduleRebuild();}return true;}return false;}
  void bindSlider(juce::Slider&slider,std::atomic<float>&value){
   slider.textFromValueFunction=[](double v){return v<=Engine::silenceDb+0.0001?juce::String::fromUTF8("-∞"):juce::String(v,1);};
@@ -87,8 +112,21 @@ public:
   slider.onDragEnd=[dragging,initial,v,remember]{if(std::abs(v->load()-*initial)>0.00001f)remember(*initial);*dragging=false;};
   slider.onValueChange=[dragging,s,v,remember]{float next=float(s->getValue()),old=v->load();if(next==old)return;if(!*dragging)remember(old);*v=next;};
  }
- int visibleInputs()const{int n=0;for(int i=0;i<engine.sourceCount;++i)if(engine.present[i])++n;return n;}
- int chainTop()const{return 60+juce::jmin(3,visibleInputs())*57+12;}
+ bool rowShown(int i)const{return engine.present[i];}
+ int visibleInputs()const{int n=0;for(int i=0;i<engine.sourceCount;++i)if(rowShown(i))++n;return n;}
+ int rowHeight(int i)const{return rowMini[i]?28:57;}
+ int inputsHeight()const{int h=0;for(int i=0;i<engine.sourceCount;++i)if(rowShown(i))h+=rowHeight(i);return h;}
+ int presentInputs()const{int n=0;for(int i=0;i<engine.sourceCount;++i)if(engine.present[i])++n;return n;}
+ int chainTop()const{return 60+juce::jmin(inputsHeight(),171)+12;}
+ void toggleChain(){
+  chainCollapsed=!chainCollapsed;chainToggle.collapsed=chainCollapsed;chainToggle.setTooltip(chainCollapsed?"Expand the effect chain.":"Collapse the effect chain.");chainToggle.repaint();
+  viewport.setVisible(!chainCollapsed);addVst.setVisible(!chainCollapsed);meterSwitch.setVisible(!chainCollapsed);
+  if(auto*w=findParentComponentOfClass<juce::DocumentWindow>()){
+   if(chainCollapsed){expandedHeight=getHeight();w->setResizeLimits(740,200,1100,1200);w->setSize(w->getWidth(),chainTop()+130+26);}
+   else{w->setResizeLimits(740,493,1100,1200);w->setSize(w->getWidth(),juce::jmax(expandedHeight,467)+26);}
+  }
+  resized();repaint();
+ }
  void refreshOutputChoices(){auto selected=engine.preferredOutputDevice;outputDevice.clear(juce::dontSendNotification);outputDeviceNames.clear();outputDevice.addItem("Windows default",1);int selectedId=1,id=2;for(auto&name:engine.availableOutputDevices()){outputDeviceNames.add(name);auto label=name;if(name.containsIgnoreCase("Creative XF1"))label="Creative XF1";else if(name.containsIgnoreCase("Realtek Digital Output"))label="Realtek Digital Output";outputDevice.addItem(label,id);if(name==selected)selectedId=id;++id;}outputDevice.setSelectedId(selectedId,juce::dontSendNotification);}
  void applySource(int i,juce::String exe){auto apps=engine.appGroups[i];if(!apps.contains(juce::File(exe).getFileName(),true))apps.add(juce::File(exe).getFileName());applySources(i,apps);}
  void applySources(int i,const juce::StringArray&apps){if(!engine.selectSources(i,apps)){juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,"Input app",engine.error);return;}history.clear();for(int j=0;j<engine.sourceCount;++j)if(engine.present[j]){sourceNames[j].setText(engine.sourceNames[j],juce::dontSendNotification);chooseApp[j].setButtonText(engine.appGroups[j].size()>1?"Apps":"App");chooseApp[j].setTooltip(engine.appGroups[j].joinIntoString("\n")+"\nClick to choose applications");inputMeters[j].clear();}resized();}
@@ -139,23 +177,25 @@ public:
   ComPtr<IShellItem> item;PWSTR path=nullptr;if(SUCCEEDED(dialog->GetResult(&item))&&SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))){juce::File file{juce::String(path)};CoTaskMemFree(path);addPluginFile(file);}
  }
  void paint(juce::Graphics&g)override{
-  g.fillAll(juce::Colour(0xff171d26));g.setColour(juce::Colour(0xff80d5c5));juce::Path icon;icon.addStar({46,25},4,4,9,0.4f);g.fillPath(icon);g.setColour(juce::Colours::white);g.setFont(23);g.drawText("aster",66,7,65,35,juce::Justification::centredLeft);g.setFont(14);g.setColour(juce::Colour(0xffadbcc8));g.drawText("0.3.20",130,11,70,31,juce::Justification::centredLeft);g.setColour(juce::Colours::white);g.setFont(14);g.drawText("SHARED EFFECT CHAIN",40,chainTop(),180,24,juce::Justification::centredLeft);g.drawText("Output level",40,getHeight()-79,140,24,juce::Justification::centredLeft);
+  g.fillAll(juce::Colour(0xff171d26));g.setColour(juce::Colour(0xff80d5c5));juce::Path icon;icon.addStar({46,25},4,4,9,0.4f);g.fillPath(icon);g.setColour(juce::Colours::white);g.setFont(23);g.drawText("aster",66,7,65,35,juce::Justification::centredLeft);g.setFont(14);g.setColour(juce::Colour(0xffadbcc8));g.drawText(ProjectInfo::versionString,130,11,70,31,juce::Justification::centredLeft);g.setColour(juce::Colours::white);g.setFont(14);g.drawText("SHARED EFFECT CHAIN",62,chainTop(),158,24,juce::Justification::centredLeft);g.drawText("Output level",40,getHeight()-79,140,24,juce::Justification::centredLeft);
  }
  void resized()override{
-  int right=getWidth()-40,n=0;int inputHeight=juce::jmin(3,visibleInputs())*57;inputViewport.setBounds(38,58,getWidth()-76,inputHeight);int width=inputViewport.getWidth()-16;
-  for(int i=0;i<Engine::maxSources;++i){bool visible=engine.present[i];for(auto*c:std::initializer_list<juce::Component*>{&sourceNames[i],&trims[i],&mute[i],&instances[i],&inputMeters[i],&chooseApp[i],&removeInput[i]})c->setVisible(visible);if(!visible)continue;int y=n++*57;sourceNames[i].setBounds(0,y,137,25);chooseApp[i].setBounds(141,y+2,43,22);trims[i].setBounds(194,y+2,juce::jmax(170,width-365),22);mute[i].setBounds(width-164,y+2,65,22);instances[i].setBounds(width-98,y+2,74,22);removeInput[i].setBounds(width-22,y+2,22,22);inputMeters[i].setBounds(194,y+27,width-194,24);}
-  inputRack.setSize(width,juce::jmax(1,n*57));int inputButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(addInput.getButtonText())+24;addInput.setBounds(getWidth()-40-inputButtonWidth,15,inputButtonWidth,23);addInput.setEnabled(visibleInputs()<Engine::maxSources);
+  int right=getWidth()-40;int inputHeight=juce::jmin(inputsHeight(),171);inputViewport.setBounds(38,58,getWidth()-76,inputHeight);int width=inputViewport.getWidth()-16;
+  int rackY=0;for(int i=0;i<Engine::maxSources;++i){bool visible=rowShown(i);bool mini=visible&&rowMini[i];sourceNames[i].setVisible(visible);chooseApp[i].setVisible(visible);for(auto*c:std::initializer_list<juce::Component*>{&trims[i],&mute[i],&instances[i],&inputMeters[i]})c->setVisible(visible&&!mini);removeInput[i].setVisible(visible);if(!visible)continue;int y=rackY;rackY+=rowHeight(i);sourceNames[i].setBounds(0,y,137,25);chooseApp[i].setBounds(141,y+2,43,22);removeInput[i].setBounds(width-22,y+2,22,22);if(!mini){trims[i].setBounds(194,y+2,juce::jmax(170,width-365),22);mute[i].setBounds(width-164,y+2,65,22);instances[i].setBounds(width-98,y+2,74,22);inputMeters[i].setBounds(194,y+27,width-194,24);}}
+  inputRack.setSize(width,juce::jmax(1,inputsHeight()));int inputButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(addInput.getButtonText())+24;addInput.setBounds(getWidth()-40-inputButtonWidth,15,inputButtonWidth,23);addInput.setEnabled(presentInputs()<Engine::maxSources);
   int top=chainTop(),footer=getHeight()-79;viewport.setBounds(40,top+33,getWidth()-80,juce::jmax(60,footer-top-59));rack.setSize(viewport.getMaximumVisibleWidth(),juce::jmax(34,int(rows.size())*34));
   for(int i=0;i<int(rows.size());++i){auto&r=*rows[size_t(i)];int y=i*34;r.name.setBounds(0,y,270,24);r.meter.setBounds(280,y+8,120,9);r.active.setBounds(415,y,50,24);r.open.setBounds(475,y+2,44,21);r.up.setBounds(527,y+2,23,21);r.down.setBounds(558,y+2,23,21);r.remove.setBounds(589,y+2,51,21);}
-  empty.setBounds(8,4,640,24);int pluginButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(addVst.getButtonText())+24;int meterButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(meterSwitch.getButtonText())+24;addVst.setBounds(230,chainTop()+1,pluginButtonWidth,23);meterSwitch.setBounds(addVst.getRight()+6,chainTop()+1,meterButtonWidth,23);master.setBounds(190,footer,310,22);outputMute.setBounds(510,footer,140,22);outputMeter.setBounds(190,footer+32,right-190,24);chainSummary.setBounds(40,footer-18,right-40,18);
+  empty.setBounds(8,4,640,24);int pluginButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(addVst.getButtonText())+24;int meterButtonWidth=juce::Font("Segoe UI",12,0).getStringWidth(meterSwitch.getButtonText())+24;chainToggle.setBounds(40,chainTop()+4,16,16);addVst.setBounds(230,chainTop()+1,pluginButtonWidth,23);meterSwitch.setBounds(addVst.getRight()+6,chainTop()+1,meterButtonWidth,23);master.setBounds(190,footer,310,22);outputMute.setBounds(510,footer,140,22);outputMeter.setBounds(190,footer+32,right-190,24);chainSummary.setBounds(40,footer-18,right-40,18);
   int headerX=200;for(auto*button:{&start,&stop,&save}){int w=juce::Font("Segoe UI",12,0).getStringWidth(button->getButtonText())+24;button->setBounds(headerX,15,w,23);headerX+=w+6;}int outputX=headerX+4;outputDevice.setBounds(outputX,15,juce::jmax(140,juce::jmin(220,addInput.getX()-outputX-12)),23);status.setBounds(200,39,juce::jmax(100,addInput.getX()-210),17);
  }
 private:
- MeterBallistics chainDisplay;double chainClock=0;juce::uint32 lastLabels=0,lastWrite=0,lastSync=0;
+ MeterBallistics chainDisplay;double chainClock=0;juce::uint32 lastLabels=0,lastWrite=0,lastSync=0;bool rowMini[Engine::maxSources];juce::uint32 silentSince[Engine::maxSources];
  void timerCallback()override{
   engine.miniVisible=isShowing();engine.refreshSources();auto now=juce::Time::getMillisecondCounter();
   if(isShowing()){
-   for(int i=0;i<engine.sourceCount;++i)if(engine.present[i])inputMeters[i].push(engine.sourceHolds[i][0].consume(),engine.sourceHolds[i][1].consume());outputMeter.push(engine.outputHolds[0].consume(),engine.outputHolds[1].consume());
+   bool layoutChanged=false;for(int i=0;i<engine.sourceCount;++i)if(engine.present[i]){auto l=engine.sourceHolds[i][0].consume(),r=engine.sourceHolds[i][1].consume();inputMeters[i].push(l,r);if(juce::jmax(l,r)>0.001f){silentSince[i]=0;if(rowMini[i]){rowMini[i]=false;layoutChanged=true;}}else{if(silentSince[i]==0)silentSince[i]=now;else if(now-silentSince[i]>=3000&&!rowMini[i]){rowMini[i]=true;layoutChanged=true;}}}
+   if(layoutChanged){resized();repaint();}
+   outputMeter.push(engine.outputHolds[0].consume(),engine.outputHolds[1].consume());
    if(engine.meterMode!=2)for(size_t i=0;i<rows.size();++i)rows[i]->meter.push(engine.nodes[i]->meters[0].consume(),engine.nodes[i]->meters[1].consume());
    double clock=juce::Time::getMillisecondCounterHiRes();chainDisplay.update(engine.chainHold.consume(),chainClock>0?float((clock-chainClock)/1000):1.0f/30);chainClock=clock;auto peak=juce::Decibels::decibelsToGain(chainDisplay.held,-60.0f);auto text="Before output trim: "+PeakMeter::heldText(peak,false);if(chainSummary.getText()!=text)chainSummary.setText(text,juce::dontSendNotification);
   }
