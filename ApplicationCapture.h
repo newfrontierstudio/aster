@@ -62,7 +62,11 @@ public:
  void discard(){for(auto&s:slots)if(s.owned)s.owned->discard();}
  void render(float*l,float*r,int n,bool audible,int rate){
   if(n>maxBlock)return;
-  for(auto&s:slots){auto*c=s.published.load(std::memory_order_acquire);if(!c)continue;std::fill_n(tempL.data(),n,0.0f);std::fill_n(tempR.data(),n,0.0f);bool enabled=s.active.load(std::memory_order_acquire)&&audible;c->render(tempL.data(),tempR.data(),n,enabled,rate);if(enabled)for(int i=0;i<n;++i){l[i]+=tempL[size_t(i)];r[i]+=tempR[size_t(i)];}}
+  bool direct=true;
+  for(auto&s:slots){auto*c=s.published.load(std::memory_order_acquire);if(!c)continue;bool enabled=s.active.load(std::memory_order_acquire)&&audible;
+   if(enabled&&direct){c->render(l,r,n,true,rate);direct=false;continue;}
+   if(enabled){std::fill_n(tempL.data(),n,0.0f);std::fill_n(tempR.data(),n,0.0f);c->render(tempL.data(),tempR.data(),n,true,rate);for(int i=0;i<n;++i){l[i]+=tempL[size_t(i)];r[i]+=tempR[size_t(i)];}}
+   else c->render(tempL.data(),tempR.data(),n,false,rate);}
   float pl=0,pr=0;for(int i=0;i<n;++i){pl=std::max(pl,std::abs(l[i]));pr=std::max(pr,std::abs(r[i]));}peakL=pl;peakR=pr;peak=std::max(pl,pr);peakHold=std::max(peakHold.load(),peak.load());
  }
 private:std::array<float,maxBlock>tempL{},tempR{};
