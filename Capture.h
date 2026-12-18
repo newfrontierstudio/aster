@@ -60,6 +60,7 @@ public:
   read.store(r,std::memory_order_release);
  }
  int buffered()const{return int(write.load()-read.load());}
+ int currentRate()const{return rate;}
 private:
  std::array<Frame,capacity> buffer{};
  std::atomic<uint64_t> read{0},write{0};

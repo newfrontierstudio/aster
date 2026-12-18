@@ -53,6 +53,7 @@ public:
    if(it==slots.end()){it=std::find_if(slots.begin(),slots.end(),[](const Slot&s){return s.pid==0;});if(it==slots.end())continue;
     if(!it->owned){it->owned=std::make_unique<Capture>();it->published.store(it->owned.get(),std::memory_order_release);}it->pid=pid;it->owned->start(pid,rate);it->active.store(true,std::memory_order_release);
    }else if(it->owned->state==0||it->owned->state==3)it->owned->start(pid,rate);
+   else if(it->owned->currentRate()!=rate){it->owned->stop();it->owned->start(pid,rate);}
   }
   int count=0,ready=0;HRESULT err=S_OK;uint64_t f=0,d=0,u=0;
   for(auto&s:slots)if(s.pid&&s.active){++count;if(s.owned->state==2)++ready;if(FAILED(s.owned->error.load()))err=s.owned->error;f+=s.owned->frames.load();d+=s.owned->dropped.load();u+=s.owned->underruns.load();}

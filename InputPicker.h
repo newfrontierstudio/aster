@@ -1,5 +1,6 @@
 #pragma once
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <dwmapi.h>
 #include <map>
 
@@ -33,6 +34,40 @@ inline std::vector<InputApp> inputApplications(){
  std::stable_sort(result.begin(),result.end(),[](const InputApp&a,const InputApp&b){if(a.audio!=b.audio)return a.audio>b.audio;return a.title.compareIgnoreCase(b.title)<0;});return result;
 }
 
+
+struct AutoAudioApp { juce::String exe;float peakL=0,peakR=0; };
+// DS案を検証して修正: IsSystemSoundsSessionはHRESULT(S_OK/S_FALSE)、ComPtrはWRL、L/R分離。
+inline juce::String exeNameFromPid(DWORD pid){
+ HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);if(!h)return{};
+ wchar_t buf[1024]{};DWORD size=1024;juce::String exe;
+ if(QueryFullProcessImageNameW(h,0,buf,&size))exe=juce::File(juce::String(buf,int(size))).getFileName();
+ CloseHandle(h);return exe;
+}
+inline std::vector<AutoAudioApp> autoAudioApplications(){
+ using Microsoft::WRL::ComPtr;std::map<juce::String,AutoAudioApp> byExe;
+ ComPtr<IMMDeviceEnumerator>devices;ComPtr<IMMDeviceCollection>outputs;
+ if(FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&devices)))||FAILED(devices->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&outputs)))return{};
+ UINT count=0;outputs->GetCount(&count);
+ for(UINT i=0;i<count;++i){ComPtr<IMMDevice>device;ComPtr<IAudioSessionManager2>manager;ComPtr<IAudioSessionEnumerator>sessions;
+  if(FAILED(outputs->Item(i,&device))||FAILED(device->Activate(__uuidof(IAudioSessionManager2),CLSCTX_ALL,nullptr,reinterpret_cast<void**>(manager.GetAddressOf())))||FAILED(manager->GetSessionEnumerator(&sessions)))continue;
+  int n=0;sessions->GetCount(&n);
+  for(int j=0;j<n;++j){ComPtr<IAudioSessionControl>control;ComPtr<IAudioSessionControl2>session;ComPtr<IAudioMeterInformation>meter;DWORD pid=0;AudioSessionState state=AudioSessionStateExpired;
+   if(FAILED(sessions->GetSession(j,&control))||FAILED(control.As(&session))||session->IsSystemSoundsSession()==S_OK||FAILED(session->GetProcessId(&pid))||FAILED(session->GetState(&state))||state==AudioSessionStateExpired||!pid||pid==GetCurrentProcessId())continue;
+   if(FAILED(control.As(&meter)))continue;
+   float peakL=0,peakR=0;UINT channels=0;
+   if(SUCCEEDED(meter->GetMeteringChannelCount(&channels))&&channels>0){std::vector<float>peaks(channels,0);if(SUCCEEDED(meter->GetChannelsPeakValues(channels,peaks.data()))){peakL=peaks[0];peakR=channels>1?peaks[1]:peaks[0];}}
+   if(peakL<=0&&peakR<=0){float peak=0;if(SUCCEEDED(meter->GetPeakValue(&peak)))peakL=peakR=peak;}
+   if(juce::jmax(peakL,peakR)<=0.0001f)continue;
+   auto exe=exeNameFromPid(pid);if(exe.isEmpty())continue;
+   auto key=exe.toLowerCase();auto it=byExe.find(key);
+   if(it==byExe.end())byExe[key]={exe,peakL,peakR};
+   else{it->second.peakL=juce::jmax(it->second.peakL,peakL);it->second.peakR=juce::jmax(it->second.peakR,peakR);}
+  }
+ }
+ std::vector<AutoAudioApp>result;for(auto&kv:byExe)result.push_back(kv.second);
+ std::stable_sort(result.begin(),result.end(),[](const AutoAudioApp&a,const AutoAudioApp&b){return a.exe.compareIgnoreCase(b.exe)<0;});
+ return result;
+}
 
 class InputPicker final:public juce::Component,public juce::ListBoxModel {
  juce::TextEditor search;juce::ListBox list{"Applications",this};juce::TextButton select{"Apply"},browse{"Choose .exe..."},refresh{"Refresh"},cancel{"Cancel"};
